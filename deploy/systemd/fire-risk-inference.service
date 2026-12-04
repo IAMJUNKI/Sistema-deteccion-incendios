@@ -11,6 +11,9 @@ WorkingDirectory=/srv/fire-risk/app
 EnvironmentFile=/srv/fire-risk/config/.env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONPATH=/srv/fire-risk/app
+# ProtectHome/ProtectSystem dejan el home del usuario en solo lectura: la caché
+# de huggingface_hub (incluida la de xet) debe vivir bajo ReadWritePaths.
+Environment=HF_HOME=/srv/fire-risk/data/cache/huggingface
 # Refresca las observaciones consolidadas hasta D-1 antes de construir las
 # memorias de precipitación/temperatura de la inferencia. El timer dedicado
 # aporta reintentos; este paso evita publicar una inferencia con estado viejo
