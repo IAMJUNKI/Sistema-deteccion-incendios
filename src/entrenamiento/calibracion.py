@@ -168,6 +168,27 @@ class PlattProbabilityCalibrator:
         self.intercepto: float | None = None
         self.pendiente: float | None = None
 
+    def __setstate__(self, state: dict) -> None:
+        """Carga también modelos guardados antes de cbf2a2c.
+
+        Hasta entonces el ajuste se guardaba como un ``LogisticRegression`` de sklearn en
+        ``self.platt``. Con un único predictor, ``predict_proba`` de ese modelo es exactamente
+        ``sigmoid(intercept_[0] + coef_[0, 0] · x)``, así que basta con copiar ambos
+        coeficientes para obtener las mismas probabilidades sin reentrenar.
+        """
+        state = dict(state)
+        if "intercepto" not in state and "platt" in state:
+            platt = state.pop("platt")
+            if platt is None:
+                state["intercepto"] = None
+                state["pendiente"] = None
+            else:
+                state["intercepto"] = float(np.ravel(platt.intercept_)[0])
+                state["pendiente"] = float(np.ravel(platt.coef_)[0])
+        state.setdefault("intercepto", None)
+        state.setdefault("pendiente", None)
+        self.__dict__.update(state)
+
     @staticmethod
     def _logit(values: np.ndarray) -> np.ndarray:
         clipped = np.clip(np.asarray(values, dtype=float), 1e-12, 1.0 - 1e-12)

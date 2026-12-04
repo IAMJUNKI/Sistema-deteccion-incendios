@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -47,6 +48,12 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument("--max-age-hours", type=float, default=30.0)
+    parser.add_argument(
+        "--max-run-age-hours",
+        type=float,
+        default=30.0,
+        help="Antigüedad máxima de la última inferencia publicada (generated_at del manifiesto).",
+    )
     parser.add_argument("--min-coverage", type=float, default=1.0)
     parser.add_argument("--allow-stale", action="store_true")
     parser.add_argument(
@@ -62,11 +69,31 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _run_age_hours(payload: dict, manifest: Path, *, now: datetime | None = None) -> float:
+    """Horas desde que se generó la última inferencia publicada."""
+
+    now = now or datetime.now(timezone.utc)
+    generated_at = payload.get("generated_at")
+    generated: datetime | None = None
+    if generated_at:
+        try:
+            generated = datetime.fromisoformat(str(generated_at))
+        except ValueError:
+            generated = None
+    if generated is None:
+        generated = datetime.fromtimestamp(manifest.stat().st_mtime, tz=timezone.utc)
+    if generated.tzinfo is None:
+        generated = generated.replace(tzinfo=timezone.utc)
+    return (now - generated).total_seconds() / 3600.0
+
+
 def check_run(
     output_path: Path,
     *,
     manifest_path: Path | None = None,
     max_age_hours: float = 30.0,
+    max_run_age_hours: float = 30.0,
+    now: datetime | None = None,
     min_coverage: float = 1.0,
     allow_stale: bool = False,
     fail_on_degraded: bool = False,
@@ -140,6 +167,15 @@ def check_run(
     age = float(payload.get("forecast_age_hours", float("inf")))
     if age > max_age_hours:
         raise RuntimeError(f"El forecast tiene {age:.1f} horas; máximo permitido={max_age_hours:.1f}.")
+    # forecast_age_hours se congela al escribir el manifiesto: si la inferencia deja de
+    # ejecutarse, sigue pareciendo fresco. La antigüedad de la propia ejecución lo detecta.
+    run_age = _run_age_hours(payload, manifest, now=now)
+    if run_age > max_run_age_hours:
+        raise RuntimeError(
+            f"La última inferencia publicada tiene {run_age:.1f} horas "
+            f"(generated_at={payload.get('generated_at', 'desconocido')}); "
+            f"máximo permitido={max_run_age_hours:.1f}."
+        )
     coverage = payload.get("forecast_coverage", {})
     minimum_ratio = float(coverage.get("minimum_ratio", 0.0))
     if minimum_ratio < min_coverage:
@@ -201,6 +237,7 @@ def check_run(
             "stale",
         },
         "forecast_age_hours": age,
+        "run_age_hours": run_age,
         "minimum_coverage": minimum_ratio,
         "rows": int(len(frame)),
         "cells": int(frame["cell_id"].nunique()),
@@ -214,6 +251,7 @@ def main() -> int:
             args.output,
             manifest_path=args.manifest,
             max_age_hours=args.max_age_hours,
+            max_run_age_hours=args.max_run_age_hours,
             min_coverage=args.min_coverage,
             allow_stale=args.allow_stale,
             fail_on_degraded=args.fail_on_degraded,

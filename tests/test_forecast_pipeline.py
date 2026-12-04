@@ -840,6 +840,39 @@ def test_operational_health_check_validates_manifest_and_output(tmp_path) -> Non
     assert report["rows"] == 6
 
 
+def test_operational_health_check_fails_when_last_run_is_old(tmp_path) -> None:
+    """forecast_age_hours se congela en el manifiesto; generated_at revela que no hay ejecuciones."""
+    from datetime import datetime, timezone
+
+    from scripts.check_operational_run import check_run
+    from src.operational.artifacts import atomic_write_json, sha256_file
+
+    output = tmp_path / "predictions.parquet"
+    manifest = tmp_path / "predictions.manifest.json"
+    pd.DataFrame(
+        {"horizon_days": [1, 2, 3], "cell_id": [1, 1, 1], "prob_risk": [0.1, 0.2, 0.3]}
+    ).to_parquet(output, index=False)
+    atomic_write_json(
+        {
+            "horizons": [1, 2, 3],
+            "forecast_quality": "fresh",
+            "forecast_age_hours": 8.0,
+            "forecast_coverage": {"minimum_ratio": 1.0},
+            "output_sha256": sha256_file(output),
+            "generated_at": "2026-09-16T08:24:55+00:00",
+        },
+        manifest,
+    )
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    with pytest.raises(RuntimeError, match="última inferencia publicada"):
+        check_run(output, manifest_path=manifest, now=now)
+
+    recent = datetime(2026, 9, 16, 20, 0, tzinfo=timezone.utc)
+    report = check_run(output, manifest_path=manifest, now=recent)
+    assert report["status"] == "ok"
+    assert report["run_age_hours"] == pytest.approx(11.58, abs=0.01)
+
+
 def test_local_state_simulation_is_explicit_and_local_only(monkeypatch) -> None:
     import scripts.run_daily_inference as daily_inference
 

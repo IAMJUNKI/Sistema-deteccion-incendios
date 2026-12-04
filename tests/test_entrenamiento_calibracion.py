@@ -86,3 +86,63 @@ class TestNivelesDeRiesgo:
         assert set(np.unique(niveles)) <= {0, 1, 2, 3}
         assert (niveles == 0).mean() == pytest.approx(0.90, abs=0.01)
         assert (niveles == 3).mean() == pytest.approx(0.005, abs=0.005)
+
+
+class TestPlattPicklesAntiguos:
+    """Modelos guardados antes de cbf2a2c guardaban un LogisticRegression en ``platt``."""
+
+    def _calibrador_legacy(self):
+        from sklearn.linear_model import LogisticRegression
+
+        rng = np.random.default_rng(7)
+        p = rng.uniform(0.01, 0.99, 4000)
+        y = (rng.random(4000) < p * 0.3).astype(np.int8)
+        calibrador = calibracion.PlattProbabilityCalibrator(neg_sampling_rate=0.04)
+        corregida = calibracion.prior_correction(p, 0.04)
+        legacy = LogisticRegression(solver="lbfgs", max_iter=200)
+        legacy.fit(calibrador._logit(corregida).reshape(-1, 1), y)
+        # Estado tal y como lo dejaba la versión anterior de la clase.
+        state = {
+            "neg_sampling_rate": calibrador.neg_sampling_rate,
+            "max_fit_points": calibrador.max_fit_points,
+            "platt": legacy,
+        }
+        return state, legacy
+
+    def test_carga_un_pickle_antiguo_con_las_mismas_probabilidades(self):
+        import pickle
+
+        state, legacy = self._calibrador_legacy()
+        antiguo = calibracion.PlattProbabilityCalibrator.__new__(
+            calibracion.PlattProbabilityCalibrator
+        )
+        antiguo.__dict__.update(state)  # simula el objeto guardado en septiembre
+        cargado = pickle.loads(pickle.dumps(antiguo))
+
+        assert not hasattr(cargado, "platt")
+        p = np.linspace(0.001, 0.999, 200)
+        x = cargado._logit(calibracion.prior_correction(p, 0.04)).reshape(-1, 1)
+        esperado = legacy.predict_proba(x)[:, 1]
+        assert cargado.transform(p) == pytest.approx(esperado, rel=1e-9, abs=1e-12)
+
+    def test_pickle_antiguo_sin_ajuste_solo_aplica_prior(self):
+        import pickle
+
+        antiguo = calibracion.PlattProbabilityCalibrator.__new__(
+            calibracion.PlattProbabilityCalibrator
+        )
+        antiguo.__dict__.update({"neg_sampling_rate": 0.04, "max_fit_points": 10, "platt": None})
+        cargado = pickle.loads(pickle.dumps(antiguo))
+        p = np.array([0.1, 0.5, 0.9])
+        assert cargado.transform(p) == pytest.approx(calibracion.prior_correction(p, 0.04))
+
+    def test_pickle_nuevo_no_cambia(self):
+        import pickle
+
+        rng = np.random.default_rng(3)
+        p = rng.uniform(0.01, 0.99, 2000)
+        y = (rng.random(2000) < p * 0.3).astype(np.int8)
+        nuevo = calibracion.PlattProbabilityCalibrator(neg_sampling_rate=0.04).fit(y, p)
+        cargado = pickle.loads(pickle.dumps(nuevo))
+        assert cargado.intercepto == nuevo.intercepto
+        assert cargado.pendiente == nuevo.pendiente
